@@ -82,6 +82,10 @@ func readDocument(file string) (*document, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseDocument(data), nil
+}
+
+func parseDocument(data []byte) *document {
 	doc := &document{data: data, preamble: heading{end: len(data)}, headings: []*heading{}}
 	var stack []*heading
 	var drawer []entry
@@ -158,7 +162,7 @@ func readDocument(file string) (*document, error) {
 		return true
 	})
 	closeHeadings(0, len(data))
-	return doc, nil
+	return doc
 }
 
 func splitEntry(line string) (key, value string, ok bool) {

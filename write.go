@@ -16,33 +16,62 @@ import (
 
 type writeOptions struct {
 	expectHash, match, replace string
+	historyDir, validate       string
+	keep                       int
 	dryRun                     bool
 }
 
+func (options writeOptions) check(supplied map[string]bool) error {
+	if supplied["history-dir"] != supplied["keep"] || (supplied["history-dir"] && (options.historyDir == "" || options.keep < 0)) {
+		return fmt.Errorf("--history-dir DIR and --keep N must be used together with a nonempty DIR and nonnegative N")
+	}
+	if supplied["validate"] && strings.TrimSpace(options.validate) == "" {
+		return fmt.Errorf("--validate requires a nonempty command")
+	}
+	return nil
+}
+
+type edit struct {
+	command, path, id, replacement string
+	pattern                        *regexp.Regexp
+	input                          []byte
+}
+
 func writeCommand(out *output, stdin io.Reader, command, file string, address commandOptions, options writeOptions, supplied map[string]bool) error {
+	if err := options.check(supplied); err != nil {
+		return err
+	}
 	if command == "set-line" && (!supplied["match"] || !supplied["replace"]) {
 		return fmt.Errorf("set-line requires --match REGEX and --replace TEXT")
 	}
-	if strings.ContainsAny(options.replace, "\r\n") {
+	operation := edit{command: command, path: address.section, id: address.id, replacement: options.replace}
+	if err := operation.checkReplacement(); err != nil {
+		return err
+	}
+	var err error
+	if supplied["match"] || supplied["unique-key"] {
+		operation.pattern, err = regexp.Compile(options.match)
+		if err != nil {
+			return err
+		}
+	}
+	if command == "append" {
+		operation.input, err = io.ReadAll(stdin)
+		if err != nil {
+			return err
+		}
+	}
+	return writeEdits(out, file, options, supplied, []edit{operation})
+}
+
+func (edit edit) checkReplacement() error {
+	if strings.ContainsAny(edit.replacement, "\r\n") {
 		return fmt.Errorf("--replace must be a single line")
 	}
-	var pattern *regexp.Regexp
-	if supplied["match"] || supplied["unique-key"] {
-		var err error
-		pattern, err = regexp.Compile(options.match)
-		if err != nil {
-			return err
-		}
-	}
-	var input []byte
-	if command == "append" {
-		var err error
-		input, err = io.ReadAll(stdin)
-		if err != nil {
-			return err
-		}
-	}
+	return nil
+}
 
+func writeEdits(out *output, file string, options writeOptions, supplied map[string]bool, edits []edit) error {
 	// Resolve symlinks so aliases share the same lock and rename updates
 	// the target of the symlink.
 	target, err := filepath.Abs(file)
@@ -74,40 +103,67 @@ func writeCommand(out *output, stdin io.Reader, command, file string, address co
 	if supplied["expect-hash"] && options.expectHash != fmt.Sprintf("%x", sha256.Sum256(doc.data)) {
 		return &problem{"hash_mismatch", "file hash differs from --expect-hash", "Read the file again with get --json."}
 	}
-	matches := doc.selectHeadings(address.section, address.id, 0)
+	original := doc.data
+	next := original
+	for index, edit := range edits {
+		if index != 0 {
+			doc = parseDocument(next)
+		}
+		next, err = edit.apply(doc)
+		if err != nil {
+			return err
+		}
+	}
+	if bytes.Equal(original, next) {
+		return nil
+	}
+	if len(edits) > 1 {
+		if err := checkTrailingNewline(original, next); err != nil {
+			return err
+		}
+	}
+	if options.dryRun {
+		return writeDiff(out, file, original, next)
+	}
+	if err := validateContent(options.validate, next); err != nil {
+		return err
+	}
+	if options.historyDir != "" {
+		return replaceWithHistory(target, original, next, info.Mode(), options)
+	}
+	return replaceFile(target, next, info.Mode())
+}
+
+func (edit edit) apply(doc *document) ([]byte, error) {
+	matches := doc.selectHeadings(edit.path, edit.id, 0)
 	if len(matches) == 0 {
-		return noMatch("no section matches the address", "Check the path or ID.")
+		return nil, noMatch("no section matches the address", "Check the path or ID.")
 	}
 	if len(matches) > 1 {
-		return &problem{"ambiguous_address", "more than one section matches the address", "Use a unique path or ID."}
+		return nil, &problem{"ambiguous_address", "more than one section matches the address", "Use a unique path or ID."}
 	}
 	h := matches[0]
 	var change splice
-	switch command {
+	var err error
+	switch edit.command {
 	case "set-line":
-		change, err = setLine(doc.data, h, pattern, options.replace)
+		change, err = setLine(doc.data, h, edit.pattern, edit.replacement)
 	case "append":
-		change = appendSection(doc.data, h, input, pattern)
+		change = appendSection(doc.data, h, edit.input, edit.pattern)
 	case "delete":
 		change = splice{start: h.start, end: h.end}
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if bytes.Equal(doc.data[change.start:change.end], change.replacement) {
-		return nil
+		return doc.data, nil
 	}
 	next := make([]byte, 0, len(doc.data)-(change.end-change.start)+len(change.replacement))
 	next = append(next, doc.data[:change.start]...)
 	next = append(next, change.replacement...)
 	next = append(next, doc.data[change.end:]...)
-	if len(next) != 0 && hasFinalNewline(next) != hasFinalNewline(doc.data) {
-		return fmt.Errorf("edit cannot preserve the file's trailing newline state within the target range")
-	}
-	if options.dryRun {
-		return writeDiff(out, file, doc.data, next)
-	}
-	return replaceFile(target, next, info.Mode())
+	return next, checkTrailingNewline(doc.data, next)
 }
 
 type splice struct {
@@ -133,6 +189,13 @@ func setLine(data []byte, h *heading, pattern *regexp.Regexp, replacement string
 	default:
 		return change, nil
 	}
+}
+
+func checkTrailingNewline(original, next []byte) error {
+	if len(next) != 0 && hasFinalNewline(next) != hasFinalNewline(original) {
+		return fmt.Errorf("edit cannot preserve the file's trailing newline state within the target range")
+	}
+	return nil
 }
 
 func hasFinalNewline(data []byte) bool {

@@ -129,8 +129,9 @@ mark square
 `orgtool append FILE (PATH | --id ID) [--unique-key REGEX]` adds stdin at
 the end of the addressed subtree. With `--unique-key`, a matching line
 anywhere below the selected heading makes the append a successful no-op.
-Choose a regex that matches a line the input adds to that subtree. Empty stdin also succeeds without changing the file. Line endings supplied
-in stdin are kept except for the final separator when needed to preserve
+Choose a regex that matches a line the input adds to that subtree. Empty
+stdin also succeeds without changing the file. Line endings supplied in
+stdin are kept except for the final separator when needed to preserve
 the file's trailing newline state.
 
 ```console
@@ -154,17 +155,54 @@ $ orgtool outline demo.org
 1	1	36	Shapes
 ```
 
+### apply
+
+`orgtool apply FILE OPS.json` reads a JSON array of edit objects. It runs
+them in array order against the result of each preceding edit, so later
+operations can use newly added headings or text. A failure in any operation
+leaves the original file intact. A changed result uses one lock and one
+replacement. An empty array or a batch whose final bytes match the original
+succeeds silently.
+
+Each object has an `op` string and exactly one address, either `path`
+(which can be empty to select the preamble) or a nonempty `id`. The other
+fields are strings and depend on the operation.
+
+| `op` | Required fields besides the address | Optional field |
+| --- | --- | --- |
+| `set-line` | `match`, `replace` | |
+| `append` | `text` (the equivalent of stdin) | `unique-key` |
+| `delete` | None | |
+
+The example continues with the file from the previous commands. The
+validator checks the final proposed content, and the history file contains
+the bytes from immediately before the batch.
+
+```console
+$ printf '%s\n' '[{"op":"set-line","path":"Shapes","match":"^mark square$","replace":"mark hexagon"},{"op":"append","path":"Shapes","text":"label star","unique-key":"^label star$"}]' > ops.json
+$ orgtool apply demo.org ops.json --validate 'grep -q "^label star$"' --history-dir history --keep 2
+$ orgtool get demo.org Shapes
+* Shapes
+mark hexagon
+label triangle
+label star
+$ cat history/orgtool-*
+* Shapes
+mark square
+label triangle
+```
+
 ## Exit codes
 
-| Code | Meaning | Stage |
-| --- | --- | --- |
-| 0 | Success | M1 |
-| 1 | No match | M1 |
-| 2 | Invalid argument, format, or I/O failure | M1 |
-| 3 | Ambiguous write address | M2 |
-| 4 | File hash changed | M2 |
-| 5 | Validation rejected the change | Reserved |
-| 6 | Lock timed out | M2 |
+| Code | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | No match |
+| 2 | Invalid argument, format, or I/O failure |
+| 3 | Ambiguous write address |
+| 4 | File hash changed |
+| 5 | Validation rejected the change |
+| 6 | Lock timed out |
 
 JSON errors go to stdout with `error`, `message` and `hint` fields. Text and
 TSV errors go to stderr in plain text.
@@ -184,6 +222,22 @@ Writers using orgtool coordinate through this lock. A changed file is
 written and synced as a temporary file in the same directory, then renamed
 over the original with its permission bits preserved. A symbolic link
 continues to point at the resolved target. Hard links retain the old inode.
+
+Use `--validate CMD` to check the complete proposed file before writing.
+orgtool runs CMD through `/bin/sh -c` and sends the proposed bytes to its
+stdin. Validator stdout and stderr are discarded. A failed validator returns
+code 5 and leaves the file and history intact.
+
+Use `--history-dir DIR --keep N` together to save the previous file bytes
+before replacing the target and prune to the newest N snapshots after
+replacement. N must be a nonnegative integer. With zero, all snapshots for
+that file are pruned. orgtool creates DIR if needed. Snapshot names are
+`orgtool-<SHA-256 of resolved absolute target path>-<20-digit sequence>`.
+Retention is per resolved target, so several targets can share DIR. Only
+snapshots in the target's history stream are pruned. If pruning fails after
+replacement, orgtool reports an I/O error and the new file remains in place.
+Dry runs and edits that leave the final bytes identical skip validation and
+history.
 
 An edit preserves bytes outside its target and keeps the final newline state
 when the result contains bytes. An edit that cannot meet both requirements

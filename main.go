@@ -71,6 +71,8 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 			code = 3
 		case "hash_mismatch":
 			code = 4
+		case "validation_rejected":
+			code = 5
 		case "lock_timeout":
 			code = 6
 		}
@@ -148,8 +150,13 @@ func execute(args []string, stdin io.Reader, out *output) error {
 	options := commandOptions{}
 	writes := writeOptions{}
 	switch command {
-	case "set-line", "append", "delete":
-		flags.StringVar(&options.id, "id", "", "")
+	case "set-line", "append", "delete", "apply":
+		if command != "apply" {
+			flags.StringVar(&options.id, "id", "", "")
+		}
+		flags.StringVar(&writes.historyDir, "history-dir", "", "")
+		flags.IntVar(&writes.keep, "keep", 0, "")
+		flags.StringVar(&writes.validate, "validate", "", "")
 		flags.StringVar(&writes.expectHash, "expect-hash", "", "")
 		flags.BoolVar(&writes.dryRun, "dry-run", false, "")
 		switch command {
@@ -207,6 +214,10 @@ func execute(args []string, stdin io.Reader, out *output) error {
 		return find(out, files, options)
 	}
 	switch command {
+	case "apply":
+		if len(files) != 2 {
+			return fmt.Errorf("usage: apply FILE OPS.json")
+		}
 	case "outline", "keys":
 		if len(files) != 1 {
 			return fmt.Errorf("usage: %s FILE", command)
@@ -222,9 +233,18 @@ func execute(args []string, stdin io.Reader, out *output) error {
 			}
 		}
 	default:
-		return fmt.Errorf("expected one of outline, get, keys, find, set-line, append, or delete")
+		return fmt.Errorf("expected one of outline, get, keys, find, set-line, append, delete, or apply")
 	}
 	switch command {
+	case "apply":
+		if err := writes.check(supplied); err != nil {
+			return err
+		}
+		edits, err := readOperations(files[1])
+		if err != nil {
+			return err
+		}
+		return writeEdits(out, files[0], writes, supplied, edits)
 	case "set-line", "append", "delete":
 		return writeCommand(out, stdin, command, files[0], options, writes, supplied)
 	}
