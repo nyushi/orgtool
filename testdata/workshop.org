@@ -1,0 +1,23 @@
+#+title: Paper Workshop
+#+tags: crafts
+#+tags: paper
+
+* Models
+:PROPERTIES:
+:ID: models-01
+:END:
+** Fold/Map\Draft
+:PROPERTIES:
+:STATE: ready
+:END:
+mark blue
+#+BEGIN_SRC text
+* sample heading
+#+END_SRC
+** Fold/Map\Draft
+:PROPERTIES:
+:STATE: waiting
+:END:
+mark green
+* Supplies
+mark spare
