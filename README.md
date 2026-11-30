@@ -1,7 +1,8 @@
 # orgtool
 
-orgtool reads and searches Org mode files from the command line. It uses only
-the Go standard library. This release provides four read-only commands.
+orgtool reads, searches, and edits Org mode files from the command line. It
+uses only the Go standard library. File locking requires an OS with Unix
+`flock` support, such as Linux or macOS.
 
 ## Install
 
@@ -23,6 +24,9 @@ For `get` and `find`, `--id ID` selects by the value of a heading's `:ID:`
 property in place of a path. Both address forms select every match in document
 order. Use `--nth N` to select a single one-based occurrence within each file.
 For `find`, occurrence selection precedes property filtering and line matching.
+The write commands also accept `--id ID` and require a unique address. An
+empty path lets `set-line` search preamble lines, `append` insert before the
+first heading, and `delete` remove the preamble.
 
 Use `--format text|json|tsv`. Text is the default. Text and TSV rows use tabs
 between columns and have no header. TSV escapes backslashes, tabs, line feeds
@@ -95,6 +99,61 @@ $ orgtool find testdata/workshop.org testdata/sketch.org --section 'Models/Fold\
 mark blue
 ```
 
+### set-line
+
+`orgtool set-line FILE (PATH | --id ID) --match REGEX --replace TEXT`
+replaces exactly one matching line below the selected heading, including
+within descendants. The regex runs on lines with their terminators removed.
+The replacement is literal text and can be empty. Zero matches return code 1
+and multiple matches return code 2. A successful write produces no output.
+
+The write examples share this fictional file. Paths in the diff reflect the
+file argument.
+
+```console
+$ printf '* Shapes\nmark oval\n* Scraps\npaper\n' > demo.org
+$ orgtool set-line demo.org Shapes --match '^mark oval$' --replace 'mark square' --dry-run
+--- demo.org
++++ demo.org
+@@ -2,1 +2,1 @@
+-mark oval
++mark square
+$ orgtool set-line demo.org Shapes --match '^mark oval$' --replace 'mark square'
+$ orgtool get demo.org Shapes
+* Shapes
+mark square
+```
+
+### append
+
+`orgtool append FILE (PATH | --id ID) [--unique-key REGEX]` adds stdin at
+the end of the addressed subtree. With `--unique-key`, a matching line
+anywhere below the selected heading makes the append a successful no-op.
+Choose a regex that matches a line the input adds to that subtree. Empty stdin also succeeds without changing the file. Line endings supplied
+in stdin are kept except for the final separator when needed to preserve
+the file's trailing newline state.
+
+```console
+$ printf 'label triangle\n' | orgtool append demo.org Shapes --unique-key '^label triangle$'
+$ printf 'label triangle\n' | orgtool append demo.org Shapes --unique-key '^label triangle$'
+$ orgtool get demo.org Shapes
+* Shapes
+mark square
+label triangle
+```
+
+### delete
+
+`orgtool delete FILE (PATH | --id ID)` removes the selected heading and its
+subtree. It leaves an empty file when the selected range covers the whole
+file.
+
+```console
+$ orgtool delete demo.org Scraps
+$ orgtool outline demo.org
+1	1	36	Shapes
+```
+
 ## Exit codes
 
 | Code | Meaning | Stage |
@@ -102,20 +161,36 @@ mark blue
 | 0 | Success | M1 |
 | 1 | No match | M1 |
 | 2 | Invalid argument, format, or I/O failure | M1 |
-| 3 | Ambiguous write address | Reserved for write commands |
-| 4 | File hash changed | Reserved for write commands |
-| 5 | Validation rejected the change | Reserved for write commands |
-| 6 | Lock timed out | Reserved for write commands |
+| 3 | Ambiguous write address | M2 |
+| 4 | File hash changed | M2 |
+| 5 | Validation rejected the change | Reserved |
+| 6 | Lock timed out | M2 |
 
 JSON errors go to stdout with `error`, `message` and `hint` fields. Text and
 TSV errors go to stderr in plain text.
 
 ## File safety
 
-M1 opens input files for reading and stores the original bytes. Text extraction
-uses ranges of those bytes, preserving line endings and the final newline
-where present. Heading recognition skips the contents of `#+BEGIN_…` blocks
-through their matching `#+END_…` markers.
+Write commands accept `--expect-hash HASH`. Pass the lowercase SHA-256
+returned by `get --json` to refuse edits if any bytes have changed since
+that read. Use `--dry-run` to preview the same edit against a read-only
+snapshot. Text prints a unified diff, JSON returns a `diff` field, and TSV
+returns the escaped diff as a single field. A no-op emits no diff.
+
+Writes wait up to two seconds for an exclusive advisory lock at
+`FILE.orgtool.lock` beside the resolved target. The lock file stays in
+place so concurrent invocations share the same lock across renames.
+Writers using orgtool coordinate through this lock. A changed file is
+written and synced as a temporary file in the same directory, then renamed
+over the original with its permission bits preserved. A symbolic link
+continues to point at the resolved target. Hard links retain the old inode.
+
+An edit preserves bytes outside its target and keeps the final newline state
+when the result contains bytes. An edit that cannot meet both requirements
+fails with code 2. For example, deleting an unterminated final section after
+another section would expose the previous section's terminating newline.
+Heading recognition skips contents of `#+BEGIN_…` blocks through their
+matching `#+END_…` markers.
 
 ## License
 

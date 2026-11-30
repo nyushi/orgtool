@@ -50,8 +50,12 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	return runWithInput(args, os.Stdin, stdout, stderr)
+}
+
+func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	out := output{"text", stdout}
-	err := execute(args, &out)
+	err := execute(args, stdin, &out)
 	if err == nil {
 		return 0
 	}
@@ -59,8 +63,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	code := 2
 	if !ok {
 		p = &problem{"invalid_input", err.Error(), "Check the arguments, input files, and output destination."}
-	} else if p.Kind == "no_match" {
-		code = 1
+	} else {
+		switch p.Kind {
+		case "no_match":
+			code = 1
+		case "ambiguous_address":
+			code = 3
+		case "hash_mismatch":
+			code = 4
+		case "lock_timeout":
+			code = 6
+		}
 	}
 	if out.format == "json" {
 		_ = out.json(p)
@@ -110,7 +123,7 @@ func parseArgs(args []string, flags *flag.FlagSet) ([]string, error) {
 	return positional, firstError
 }
 
-func execute(args []string, out *output) error {
+func execute(args []string, stdin io.Reader, out *output) error {
 	// Recognize the global format option before the command as well.
 	commandIndex := 0
 	for commandIndex < len(args) {
@@ -133,7 +146,19 @@ func execute(args []string, out *output) error {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.StringVar(&out.format, "format", "text", "")
 	options := commandOptions{}
+	writes := writeOptions{}
 	switch command {
+	case "set-line", "append", "delete":
+		flags.StringVar(&options.id, "id", "", "")
+		flags.StringVar(&writes.expectHash, "expect-hash", "", "")
+		flags.BoolVar(&writes.dryRun, "dry-run", false, "")
+		switch command {
+		case "set-line":
+			flags.StringVar(&writes.match, "match", "", "")
+			flags.StringVar(&writes.replace, "replace", "", "")
+		case "append":
+			flags.StringVar(&writes.match, "unique-key", "", "")
+		}
 	case "get":
 		flags.StringVar(&options.id, "id", "", "")
 		flags.BoolVar(&options.bodyOnly, "body-only", false, "")
@@ -186,9 +211,9 @@ func execute(args []string, out *output) error {
 		if len(files) != 1 {
 			return fmt.Errorf("usage: %s FILE", command)
 		}
-	case "get":
+	case "get", "set-line", "append", "delete":
 		if (supplied["id"] && len(files) != 1) || (!supplied["id"] && len(files) != 2) {
-			return fmt.Errorf("usage: get FILE (PATH | --id ID)")
+			return fmt.Errorf("usage: %s FILE (PATH | --id ID)", command)
 		}
 		if len(files) == 2 {
 			options.section = files[1]
@@ -197,7 +222,11 @@ func execute(args []string, out *output) error {
 			}
 		}
 	default:
-		return fmt.Errorf("expected one of outline, get, keys, or find")
+		return fmt.Errorf("expected one of outline, get, keys, find, set-line, append, or delete")
+	}
+	switch command {
+	case "set-line", "append", "delete":
+		return writeCommand(out, stdin, command, files[0], options, writes, supplied)
 	}
 	doc, err := readDocument(files[0])
 	if err != nil {

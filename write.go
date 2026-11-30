@@ -1,0 +1,234 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type writeOptions struct {
+	expectHash, match, replace string
+	dryRun                     bool
+}
+
+func writeCommand(out *output, stdin io.Reader, command, file string, address commandOptions, options writeOptions, supplied map[string]bool) error {
+	if command == "set-line" && (!supplied["match"] || !supplied["replace"]) {
+		return fmt.Errorf("set-line requires --match REGEX and --replace TEXT")
+	}
+	if strings.ContainsAny(options.replace, "\r\n") {
+		return fmt.Errorf("--replace must be a single line")
+	}
+	var pattern *regexp.Regexp
+	if supplied["match"] || supplied["unique-key"] {
+		var err error
+		pattern, err = regexp.Compile(options.match)
+		if err != nil {
+			return err
+		}
+	}
+	var input []byte
+	if command == "append" {
+		var err error
+		input, err = io.ReadAll(stdin)
+		if err != nil {
+			return err
+		}
+	}
+
+	// Resolve symlinks so aliases share the same lock and rename updates
+	// the target of the symlink.
+	target, err := filepath.Abs(file)
+	if err != nil {
+		return err
+	}
+	target, err = filepath.EvalSymlinks(target)
+	if err != nil {
+		return err
+	}
+	if !options.dryRun {
+		lock, err := lockFile(target)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", file)
+	}
+	doc, err := readDocument(target)
+	if err != nil {
+		return err
+	}
+	if supplied["expect-hash"] && options.expectHash != fmt.Sprintf("%x", sha256.Sum256(doc.data)) {
+		return &problem{"hash_mismatch", "file hash differs from --expect-hash", "Read the file again with get --json."}
+	}
+	matches := doc.selectHeadings(address.section, address.id, 0)
+	if len(matches) == 0 {
+		return noMatch("no section matches the address", "Check the path or ID.")
+	}
+	if len(matches) > 1 {
+		return &problem{"ambiguous_address", "more than one section matches the address", "Use a unique path or ID."}
+	}
+	h := matches[0]
+	var change splice
+	switch command {
+	case "set-line":
+		change, err = setLine(doc.data, h, pattern, options.replace)
+	case "append":
+		change = appendSection(doc.data, h, input, pattern)
+	case "delete":
+		change = splice{start: h.start, end: h.end}
+	}
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(doc.data[change.start:change.end], change.replacement) {
+		return nil
+	}
+	next := make([]byte, 0, len(doc.data)-(change.end-change.start)+len(change.replacement))
+	next = append(next, doc.data[:change.start]...)
+	next = append(next, change.replacement...)
+	next = append(next, doc.data[change.end:]...)
+	if len(next) != 0 && hasFinalNewline(next) != hasFinalNewline(doc.data) {
+		return fmt.Errorf("edit cannot preserve the file's trailing newline state within the target range")
+	}
+	if options.dryRun {
+		return writeDiff(out, file, doc.data, next)
+	}
+	return replaceFile(target, next, info.Mode())
+}
+
+type splice struct {
+	start, end  int
+	replacement []byte
+}
+
+func setLine(data []byte, h *heading, pattern *regexp.Regexp, replacement string) (splice, error) {
+	var change splice
+	matches := 0
+	scanLines(data, h.body, h.end, func(start, _ int, line []byte) bool {
+		if pattern.Match(line) {
+			matches++
+			change = splice{start, start + len(line), []byte(replacement)}
+		}
+		return matches < 2
+	})
+	switch matches {
+	case 0:
+		return splice{}, noMatch("no lines match --match", "Check the section and regular expression.")
+	case 2:
+		return splice{}, fmt.Errorf("--match matched more than one line")
+	default:
+		return change, nil
+	}
+}
+
+func hasFinalNewline(data []byte) bool {
+	return len(data) != 0 && data[len(data)-1] == '\n'
+}
+
+func appendSection(data []byte, h *heading, input []byte, key *regexp.Regexp) splice {
+	change := splice{start: h.end, end: h.end}
+	if len(input) == 0 {
+		return change
+	}
+	if key != nil {
+		exists := false
+		scanLines(data, h.body, h.end, func(_, _ int, line []byte) bool {
+			exists = key.Match(line)
+			return !exists
+		})
+		if exists {
+			return change
+		}
+	}
+	eol := []byte("\n")
+	i := bytes.LastIndexByte(data[:h.end], '\n')
+	if i < 0 {
+		if offset := bytes.IndexByte(data[h.end:], '\n'); offset >= 0 {
+			i = h.end + offset
+		}
+	}
+	if i > 0 && data[i-1] == '\r' {
+		eol = []byte("\r\n")
+	}
+	if h.end == len(data) && !hasFinalNewline(data) {
+		if hasFinalNewline(input) {
+			input = bytes.TrimSuffix(input[:len(input)-1], []byte("\r"))
+		}
+		if len(input) == 0 {
+			return change
+		}
+		if h.end > 0 {
+			change.replacement = append(change.replacement, eol...)
+		}
+		change.replacement = append(change.replacement, input...)
+	} else {
+		change.replacement = append(change.replacement, input...)
+		if !hasFinalNewline(input) {
+			change.replacement = append(change.replacement, eol...)
+		}
+	}
+	return change
+}
+
+const lockTimeout = 2 * time.Second
+
+func lockFile(target string) (*os.File, error) {
+	// The lock inode stays in place across target renames and lock releases.
+	lock, err := os.OpenFile(target+".orgtool.lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(lockTimeout)
+	for {
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return lock, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			lock.Close()
+			return nil, err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			lock.Close()
+			return nil, &problem{"lock_timeout", "timed out waiting for the file lock", "Retry after the other writer finishes."}
+		}
+		time.Sleep(min(remaining, 20*time.Millisecond))
+	}
+}
+
+func replaceFile(target string, data []byte, mode os.FileMode) error {
+	temp, err := os.CreateTemp(filepath.Dir(target), ".orgtool-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name())
+	defer temp.Close()
+	if _, err := temp.Write(data); err != nil {
+		return err
+	}
+	if err := temp.Chmod(mode); err != nil {
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(temp.Name(), target)
+}
