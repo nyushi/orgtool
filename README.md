@@ -13,6 +13,21 @@ the binary in `GOBIN` or, if unset, in `GOPATH/bin`.
 go install .
 ```
 
+## Help and version
+
+Use `orgtool --help`, `orgtool -h`, or `orgtool help` for the command
+list. For command usage and options, use `orgtool COMMAND --help`,
+`orgtool COMMAND -h`, `orgtool COMMAND help`, or `orgtool help COMMAND`.
+Help goes to stdout and exits 0. Running `orgtool` with no arguments
+prints the same top-level help to stderr and exits 2.
+
+`orgtool --version` and `orgtool version` print the same version line.
+
+```console
+$ orgtool --version
+orgtool 0.1.0
+```
+
 ## Addresses and output
 
 A heading path uses `/` between headings. Escape a literal slash as `\/` and a
@@ -32,6 +47,17 @@ Use `--format text|json|tsv`. Text is the default. Text and TSV rows use tabs
 between columns and have no header. TSV escapes backslashes, tabs, line feeds
 and carriage returns as `\\`, `\t`, `\n` and `\r` within fields. Decode TSV
 escaping before reusing a path as a CLI argument.
+
+## Standard input
+
+Use `-` as FILE with `outline`, `get`, `keys`, or `find` to read
+standard input. In a multi-file `find`, stdin is consumed at the first
+`-` in argument order. Any later `-` sees empty input. Matches from
+stdin use `-` in the file column.
+
+`set-line`, `append`, `delete`, and `apply` reject `-` as the target
+FILE with exit code 2. Locking and atomic replacement require a file
+path. `append` still reads the text to insert from stdin.
 
 ## Commands
 
@@ -82,12 +108,20 @@ $ orgtool keys testdata/preamble.org --format json
 
 ### find
 
-`orgtool find FILE... (--section PATH | --id ID) --match REGEX [--nth N]
-[--prop KEY=VALUE] [--fields F] [--limit N]` searches each selected subtree
-below its opening heading. Each line is matched using Go regular expressions
-after removing its line ending. Results follow file argument order and then
-document order. The property filter checks the selected heading's own
-properties. Property names are case-insensitive and values are exact.
+`orgtool find FILE... [--section PATH | --id ID] --match REGEX [--nth N]
+[--prop KEY=VALUE] [--fields F] [--limit N]` searches the whole file by
+default, including heading lines. The section column shows the path of the
+heading that contains each match and is empty for preamble matches. The
+property filter checks the containing heading's own properties.
+
+With `--section` or `--id`, find searches each selected subtree below its
+opening heading. The section column and property filter use the selected
+heading, including for matches within descendants. Use `--section ''` to
+search only the preamble. `--nth` requires `--section` or `--id`.
+
+Each line is matched using Go regular expressions after removing its line
+ending. Results follow file argument order and then document order.
+Property names are case-insensitive and values are exact.
 
 Choose comma-separated fields from `file,section,line` in the desired column
 order. The default is all three, and `line` is the matched line text. JSON
@@ -97,6 +131,12 @@ across files. Zero means unlimited.
 ```console
 $ orgtool find testdata/workshop.org testdata/sketch.org --section 'Models/Fold\/Map\\Draft' --match '^mark' --prop STATE=ready --fields line --limit 1 --format tsv
 mark blue
+```
+
+```console
+$ printf 'mark ink\n* Shapes\nmark oval\n' | orgtool find - --match '^mark' --fields section,line
+	mark ink
+Shapes	mark oval
 ```
 
 ### set-line

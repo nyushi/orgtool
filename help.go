@@ -1,0 +1,51 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+)
+
+const version = "0.1.0"
+
+var commandUsages = map[string]string{
+	"outline":  "outline FILE",
+	"get":      "get FILE (PATH | --id ID)",
+	"keys":     "keys FILE",
+	"find":     "find FILE... [--section PATH | --id ID] --match REGEX",
+	"set-line": "set-line FILE (PATH | --id ID) --match REGEX --replace TEXT",
+	"append":   "append FILE (PATH | --id ID)",
+	"delete":   "delete FILE (PATH | --id ID)",
+	"apply":    "apply FILE OPS.json",
+	"version":  "version",
+	"help":     "help [COMMAND]",
+}
+
+func printHelp(w io.Writer, command string, flags *flag.FlagSet) error {
+	var help strings.Builder
+	if command == "" {
+		help.WriteString("Usage: orgtool [--format FORMAT] COMMAND [OPTIONS]\n\nCommands:\n")
+		names := make([]string, 0, len(commandUsages))
+		for name := range commandUsages {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			fmt.Fprintf(&help, "  %s\n", commandUsages[name])
+		}
+		help.WriteString("\nOptions:\n  --format FORMAT    Output format (text, json, or tsv)\n  --version          Print the version\n")
+	} else {
+		fmt.Fprintf(&help, "Usage: orgtool %s\n\nOptions:\n", commandUsages[command])
+		if command != "help" && command != "version" {
+			flags.VisitAll(func(f *flag.Flag) {
+				name, description := flag.UnquoteUsage(f)
+				fmt.Fprintf(&help, "  --%-17s %s\n", strings.TrimSpace(f.Name+" "+name), description)
+			})
+		}
+	}
+	help.WriteString("  --help, -h, help   Show help\n")
+	_, err := io.WriteString(w, help.String())
+	return err
+}

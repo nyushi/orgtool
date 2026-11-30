@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -54,6 +55,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		printHelp(stderr, "", nil)
+		return 2
+	}
 	out := output{"text", stdout}
 	err := execute(args, stdin, &out)
 	if err == nil {
@@ -95,6 +100,9 @@ func parseArgs(args []string, flags *flag.FlagSet) ([]string, error) {
 		if arg == "--" {
 			positional = append(positional, args[i+1:]...)
 			break
+		}
+		if arg == "--help" || arg == "-h" {
+			return nil, flag.ErrHelp
 		}
 		if !strings.HasPrefix(arg, "--") {
 			positional = append(positional, arg)
@@ -145,42 +153,73 @@ func execute(args []string, stdin io.Reader, out *output) error {
 		command = args[commandIndex]
 		optionArgs = append(append([]string(nil), args[:commandIndex]...), args[commandIndex+1:]...)
 	}
+	switch command {
+	case "--help", "-h":
+		return printHelp(out.writer, "", nil)
+	case "help":
+		helpArgs := args[commandIndex+1:]
+		if len(helpArgs) == 0 {
+			return printHelp(out.writer, "", nil)
+		}
+		if len(helpArgs) != 1 {
+			return fmt.Errorf("usage: help [COMMAND]")
+		}
+		switch helpArgs[0] {
+		case "--help", "-h":
+			command = "help"
+		default:
+			command = helpArgs[0]
+		}
+		optionArgs = []string{"--help"}
+	case "--version":
+		command = "version"
+	}
+	usage, known := commandUsages[command]
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.StringVar(&out.format, "format", "text", "")
+	flags.StringVar(&out.format, "format", "text", "Output format (text, json, or tsv)")
 	options := commandOptions{}
 	writes := writeOptions{}
 	switch command {
 	case "set-line", "append", "delete", "apply":
 		if command != "apply" {
-			flags.StringVar(&options.id, "id", "", "")
+			flags.StringVar(&options.id, "id", "", "Select by ID")
 		}
-		flags.StringVar(&writes.historyDir, "history-dir", "", "")
-		flags.IntVar(&writes.keep, "keep", 0, "")
-		flags.StringVar(&writes.validate, "validate", "", "")
-		flags.StringVar(&writes.expectHash, "expect-hash", "", "")
-		flags.BoolVar(&writes.dryRun, "dry-run", false, "")
+		flags.StringVar(&writes.historyDir, "history-dir", "", "Save previous versions in DIR")
+		flags.IntVar(&writes.keep, "keep", 0, "Retain N previous versions")
+		flags.StringVar(&writes.validate, "validate", "", "Run CMD against the proposed file")
+		flags.StringVar(&writes.expectHash, "expect-hash", "", "Require the current SHA-256 hash to match HASH")
+		flags.BoolVar(&writes.dryRun, "dry-run", false, "Preview the edit as a diff")
 		switch command {
 		case "set-line":
-			flags.StringVar(&writes.match, "match", "", "")
-			flags.StringVar(&writes.replace, "replace", "", "")
+			flags.StringVar(&writes.match, "match", "", "Match lines using REGEX")
+			flags.StringVar(&writes.replace, "replace", "", "Replace the matching line with literal TEXT")
 		case "append":
-			flags.StringVar(&writes.match, "unique-key", "", "")
+			flags.StringVar(&writes.match, "unique-key", "", "Skip the append if REGEX already matches")
 		}
 	case "get":
-		flags.StringVar(&options.id, "id", "", "")
-		flags.BoolVar(&options.bodyOnly, "body-only", false, "")
-		flags.BoolVar(&options.json, "json", false, "")
-		flags.IntVar(&options.nth, "nth", 0, "")
+		flags.StringVar(&options.id, "id", "", "Select by ID")
+		flags.BoolVar(&options.bodyOnly, "body-only", false, "Omit the opening heading line")
+		flags.BoolVar(&options.json, "json", false, "Use JSON output")
+		flags.IntVar(&options.nth, "nth", 0, "Select occurrence N within each file")
 	case "find":
-		flags.StringVar(&options.section, "section", "", "")
-		flags.StringVar(&options.id, "id", "", "")
-		flags.StringVar(&options.pattern, "match", "", "")
-		flags.StringVar(&options.property, "prop", "", "")
-		flags.StringVar(&options.fields, "fields", "file,section,line", "")
-		flags.IntVar(&options.limit, "limit", 0, "")
-		flags.IntVar(&options.nth, "nth", 0, "")
+		flags.StringVar(&options.section, "section", "", "Search the selected heading path")
+		flags.StringVar(&options.id, "id", "", "Select by ID")
+		flags.StringVar(&options.pattern, "match", "", "Match lines using REGEX")
+		flags.StringVar(&options.property, "prop", "", "Filter by KEY=VALUE")
+		flags.StringVar(&options.fields, "fields", "file,section,line", "Select comma-separated output fields")
+		flags.IntVar(&options.limit, "limit", 0, "Return at most N matches (0 means unlimited)")
+		flags.IntVar(&options.nth, "nth", 0, "Select occurrence N within each file")
+	}
+	if known && commandIndex+2 == len(args) && args[commandIndex+1] == "help" {
+		return printHelp(out.writer, command, flags)
 	}
 	files, err := parseArgs(optionArgs, flags)
+	if errors.Is(err, flag.ErrHelp) {
+		if !known {
+			return fmt.Errorf("unknown command %q (see orgtool --help)", command)
+		}
+		return printHelp(out.writer, command, flags)
+	}
 	if options.json {
 		out.format = "json"
 	}
@@ -193,6 +232,13 @@ func execute(args []string, stdin io.Reader, out *output) error {
 		return fmt.Errorf("unknown format %q", out.format)
 	}
 
+	if command == "version" {
+		if len(files) != 0 {
+			return fmt.Errorf("usage: %s", usage)
+		}
+		_, err := fmt.Fprintln(out.writer, "orgtool "+version)
+		return err
+	}
 	supplied := make(map[string]bool)
 	flags.Visit(func(f *flag.Flag) { supplied[f.Name] = true })
 	if supplied["id"] && options.id == "" {
@@ -202,8 +248,8 @@ func execute(args []string, stdin io.Reader, out *output) error {
 		return fmt.Errorf("--nth must be positive")
 	}
 	if command == "find" {
-		if len(files) == 0 || supplied["section"] == supplied["id"] || !supplied["match"] {
-			return fmt.Errorf("usage: find FILE... (--section PATH | --id ID) --match REGEX")
+		if len(files) == 0 || (supplied["section"] && supplied["id"]) || !supplied["match"] {
+			return fmt.Errorf("usage: %s", usage)
 		}
 		if supplied["prop"] {
 			key, _, ok := strings.Cut(options.property, "=")
@@ -211,20 +257,24 @@ func execute(args []string, stdin io.Reader, out *output) error {
 				return fmt.Errorf("--prop requires KEY=VALUE")
 			}
 		}
-		return find(out, files, options)
+		wholeFile := !supplied["section"] && !supplied["id"]
+		if wholeFile && supplied["nth"] {
+			return fmt.Errorf("--nth requires --section or --id")
+		}
+		return find(out, stdin, files, options, wholeFile)
 	}
 	switch command {
 	case "apply":
 		if len(files) != 2 {
-			return fmt.Errorf("usage: apply FILE OPS.json")
+			return fmt.Errorf("usage: %s", usage)
 		}
 	case "outline", "keys":
 		if len(files) != 1 {
-			return fmt.Errorf("usage: %s FILE", command)
+			return fmt.Errorf("usage: %s", usage)
 		}
 	case "get", "set-line", "append", "delete":
 		if (supplied["id"] && len(files) != 1) || (!supplied["id"] && len(files) != 2) {
-			return fmt.Errorf("usage: %s FILE (PATH | --id ID)", command)
+			return fmt.Errorf("usage: %s", usage)
 		}
 		if len(files) == 2 {
 			options.section = files[1]
@@ -233,7 +283,16 @@ func execute(args []string, stdin io.Reader, out *output) error {
 			}
 		}
 	default:
-		return fmt.Errorf("expected one of outline, get, keys, find, set-line, append, delete, or apply")
+		if known {
+			return fmt.Errorf("usage: %s", usage)
+		}
+		return fmt.Errorf("unknown command %q (see orgtool --help)", command)
+	}
+	switch command {
+	case "set-line", "append", "delete", "apply":
+		if files[0] == "-" {
+			return fmt.Errorf("%s requires a writable file path; stdin (-) is unsupported", command)
+		}
 	}
 	switch command {
 	case "apply":
@@ -248,7 +307,7 @@ func execute(args []string, stdin io.Reader, out *output) error {
 	case "set-line", "append", "delete":
 		return writeCommand(out, stdin, command, files[0], options, writes, supplied)
 	}
-	doc, err := readDocument(files[0])
+	doc, err := readInputDocument(files[0], stdin)
 	if err != nil {
 		return err
 	}
@@ -348,7 +407,7 @@ func keys(out *output, doc *document) error {
 	return nil
 }
 
-func find(out *output, files []string, options commandOptions) error {
+func find(out *output, stdin io.Reader, files []string, options commandOptions, wholeFile bool) error {
 	if err := validatePath(options.section); err != nil {
 		return err
 	}
@@ -374,15 +433,31 @@ func find(out *output, files []string, options commandOptions) error {
 	matches := 0
 	var results []map[string]string
 	for _, file := range files {
-		doc, err := readDocument(file)
+		doc, err := readInputDocument(file, stdin)
+		if file == "-" {
+			stdin = strings.NewReader("")
+		}
 		if err != nil {
 			return err
 		}
-		for _, h := range doc.selectHeadings(options.section, options.id, options.nth) {
+		var headings []*heading
+		if wholeFile {
+			headings = append([]*heading{&doc.preamble}, doc.headings...)
+		} else {
+			headings = doc.selectHeadings(options.section, options.id, options.nth)
+		}
+		for i, h := range headings {
 			if (options.limit > 0 && matches == options.limit) || (hasProperty && !h.hasProperty(propKey, propValue)) {
 				continue
 			}
-			scanLines(doc.data, h.body, h.end, func(_, _ int, line []byte) bool {
+			start, end := h.body, h.end
+			if wholeFile {
+				start, end = h.start, len(doc.data)
+				if i+1 < len(headings) {
+					end = headings[i+1].start
+				}
+			}
+			scanLines(doc.data, start, end, func(_, _ int, line []byte) bool {
 				if pattern.Match(line) {
 					values := map[string]string{"file": file, "section": h.Path, "line": string(line)}
 					row := make(map[string]string, len(fields))

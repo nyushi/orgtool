@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"unicode/utf8"
@@ -81,6 +82,17 @@ func readDocument(file string) (*document, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
+	}
+	return parseDocument(data), nil
+}
+
+func readInputDocument(file string, stdin io.Reader) (*document, error) {
+	if file != "-" {
+		return readDocument(file)
+	}
+	data, err := io.ReadAll(stdin)
+	if err != nil {
+		return nil, fmt.Errorf("read stdin: %w", err)
 	}
 	return parseDocument(data), nil
 }
