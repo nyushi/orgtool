@@ -17,11 +17,19 @@ import (
 type writeOptions struct {
 	expectHash, match, replace string
 	historyDir, validate       string
+	lockDir                    string
+	lockTimeout                time.Duration
 	keep                       int
 	dryRun                     bool
 }
 
 func (options writeOptions) check(supplied map[string]bool) error {
+	if supplied["lock-dir"] && options.lockDir == "" {
+		return fmt.Errorf("--lock-dir requires a nonempty directory")
+	}
+	if options.lockTimeout < 0 {
+		return fmt.Errorf("--lock-timeout must be nonnegative")
+	}
 	if supplied["history-dir"] != supplied["keep"] || (supplied["history-dir"] && (options.historyDir == "" || options.keep < 0)) {
 		return fmt.Errorf("--history-dir DIR and --keep N must be used together with a nonempty DIR and nonnegative N")
 	}
@@ -74,16 +82,21 @@ func (edit edit) checkReplacement() error {
 func writeEdits(out *output, file string, options writeOptions, supplied map[string]bool, edits []edit) error {
 	// Resolve symlinks so aliases share the same lock and rename updates
 	// the target of the symlink.
-	target, err := filepath.Abs(file)
-	if err != nil {
-		return err
+	absolute := file
+	if !filepath.IsAbs(absolute) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		// Keep any ".." components until symlink resolution.
+		absolute = cwd + string(filepath.Separator) + file
 	}
-	target, err = filepath.EvalSymlinks(target)
+	target, err := filepath.EvalSymlinks(absolute)
 	if err != nil {
 		return err
 	}
 	if !options.dryRun {
-		lock, err := lockFile(target)
+		lock, err := lockFile(target, options.lockDir, options.lockTimeout)
 		if err != nil {
 			return err
 		}
@@ -247,15 +260,36 @@ func appendSection(data []byte, h *heading, input []byte, key *regexp.Regexp) sp
 	return change
 }
 
-const lockTimeout = 2 * time.Second
+const defaultLockTimeout = 2 * time.Second
 
-func lockFile(target string) (*os.File, error) {
-	// The lock inode stays in place across target renames and lock releases.
-	lock, err := os.OpenFile(target+".orgtool.lock", os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
+func lockFile(target, dir string, timeout time.Duration) (*os.File, error) {
+	if dir == "" {
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			return nil, fmt.Errorf("locate user cache for locks (use --lock-dir to override): %w", err)
+		}
+		dir = filepath.Join(cache, "orgtool", "locks")
 	}
-	deadline := time.Now().Add(lockTimeout)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, fmt.Errorf("create lock directory %q: %w", dir, err)
+	}
+
+	// The lock inode stays in place across target renames and lock releases.
+	path := filepath.Join(dir, fmt.Sprintf("%x.lock", sha256.Sum256([]byte(target))))
+	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("open lock file %q: %w", path, err)
+	}
+	info, err := lock.Stat()
+	if err != nil {
+		lock.Close()
+		return nil, fmt.Errorf("inspect lock file %q: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		lock.Close()
+		return nil, fmt.Errorf("lock file %q must be a regular file", path)
+	}
+	deadline := time.Now().Add(timeout)
 	for {
 		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
@@ -263,7 +297,7 @@ func lockFile(target string) (*os.File, error) {
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
 			lock.Close()
-			return nil, err
+			return nil, fmt.Errorf("acquire lock %q: %w", path, err)
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {

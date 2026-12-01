@@ -139,6 +139,13 @@ $ printf 'mark ink\n* Shapes\nmark oval\n' | orgtool find - --match '^mark' --fi
 Shapes	mark oval
 ```
 
+The four write commands below share these options.
+
+```text
+--lock-dir DIR           Store locks in DIR
+--lock-timeout DURATION  Wait for the lock for up to DURATION (default 2s)
+```
+
 ### set-line
 
 `orgtool set-line FILE (PATH | --id ID) --match REGEX --replace TEXT`
@@ -175,8 +182,8 @@ stdin are kept except for the final separator when needed to preserve
 the file's trailing newline state.
 
 ```console
-$ printf 'label triangle\n' | orgtool append demo.org Shapes --unique-key '^label triangle$'
-$ printf 'label triangle\n' | orgtool append demo.org Shapes --unique-key '^label triangle$'
+$ printf 'label triangle\n' | orgtool append demo.org Shapes --unique-key '^label triangle$' --lock-dir locks --lock-timeout 5s
+$ printf 'label triangle\n' | orgtool append demo.org Shapes --unique-key '^label triangle$' --lock-dir locks --lock-timeout 5s
 $ orgtool get demo.org Shapes
 * Shapes
 mark square
@@ -238,7 +245,7 @@ label triangle
 | --- | --- |
 | 0 | Success |
 | 1 | No match |
-| 2 | Invalid argument, format, or I/O failure |
+| 2 | Invalid argument, format, or I/O failure, including an unusable lock directory or lock file |
 | 3 | Ambiguous write address |
 | 4 | File hash changed |
 | 5 | Validation rejected the change |
@@ -255,13 +262,25 @@ that read. Use `--dry-run` to preview the same edit against a read-only
 snapshot. Text prints a unified diff, JSON returns a `diff` field, and TSV
 returns the escaped diff as a single field. A no-op emits no diff.
 
-Writes wait up to two seconds for an exclusive advisory lock at
-`FILE.orgtool.lock` beside the resolved target. The lock file stays in
-place so concurrent invocations share the same lock across renames.
-Writers using orgtool coordinate through this lock. A changed file is
-written and synced as a temporary file in the same directory, then renamed
-over the original with its permission bits preserved. A symbolic link
-continues to point at the resolved target. Hard links retain the old inode.
+Writes take an exclusive advisory lock with `flock`. By default, lock files
+are stored in `orgtool/locks` under the directory returned by Go's
+`os.UserCacheDir()`. Use `--lock-dir DIR` to override the location. orgtool
+creates the lock directory as needed and exits with code 2 if it cannot
+locate, create, or use the lock storage. The lock file name is the lowercase
+SHA-256 of the resolved absolute target path followed by `.lock`. Writers
+using the same lock directory share a lock across symlink aliases and
+target replacements. Use the same lock directory for all writers that
+need to coordinate. orgtool leaves the lock file in place after release.
+
+The default wait is two seconds. Use `--lock-timeout DURATION` with a Go
+duration such as `500ms` or `5s`. A zero duration tries the lock once.
+Negative durations are invalid. A timeout exits with code 6. Dry runs
+skip locking.
+
+A changed file is written and synced as a temporary file in the target's
+directory, then renamed over the original with its permission bits
+preserved. A symbolic link continues to point at the resolved target.
+Hard links retain the old inode.
 
 Use `--validate CMD` to check the complete proposed file before writing.
 orgtool runs CMD through `/bin/sh -c` and sends the proposed bytes to its

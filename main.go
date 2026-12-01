@@ -184,6 +184,8 @@ func execute(args []string, stdin io.Reader, out *output) error {
 		if command != "apply" {
 			flags.StringVar(&options.id, "id", "", "Select by ID")
 		}
+		flags.StringVar(&writes.lockDir, "lock-dir", "", "Store lock files in `DIR` (default: orgtool/locks under the user cache directory)")
+		flags.DurationVar(&writes.lockTimeout, "lock-timeout", defaultLockTimeout, "Wait up to `DURATION` for the lock (Go duration, default: 2s)")
 		flags.StringVar(&writes.historyDir, "history-dir", "", "Save previous versions in DIR")
 		flags.IntVar(&writes.keep, "keep", 0, "Retain N previous versions")
 		flags.StringVar(&writes.validate, "validate", "", "Run CMD against the proposed file")
