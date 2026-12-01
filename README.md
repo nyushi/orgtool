@@ -303,7 +303,8 @@ when the result contains bytes. An edit that cannot meet both requirements
 fails with code 2. For example, deleting an unterminated final section after
 another section would expose the previous section's terminating newline.
 Heading recognition skips contents of `#+BEGIN_…` blocks through their
-matching `#+END_…` markers.
+matching `#+END_…` markers, with block names matched case-insensitively.
+A begin marker with no matching end later in the file is an ordinary line.
 
 ## License
 

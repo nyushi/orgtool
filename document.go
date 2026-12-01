@@ -97,7 +97,23 @@ func readInputDocument(file string, stdin io.Reader) (*document, error) {
 	return parseDocument(data), nil
 }
 
+func blockMarker(trimmed string) string {
+	marker, _, _ := strings.Cut(trimmed, " ")
+	marker, _, _ = strings.Cut(marker, "\t")
+	return strings.ToUpper(marker)
+}
+
 func parseDocument(data []byte) *document {
+	// The last end marker for each name tells us whether a matching marker
+	// exists after any given begin marker.
+	lastBlockEnd := make(map[string]int)
+	scanLines(data, 0, len(data), func(start, _ int, raw []byte) bool {
+		if name, ok := strings.CutPrefix(blockMarker(strings.TrimSpace(string(raw))), "#+END_"); ok && name != "" {
+			lastBlockEnd[name] = start
+		}
+		return true
+	})
+
 	doc := &document{data: data, preamble: heading{end: len(data)}, headings: []*heading{}}
 	var stack []*heading
 	var drawer []entry
@@ -118,15 +134,14 @@ func parseDocument(data []byte) *document {
 		lineNumber++
 		defer func() { characters += utf8.RuneCount(data[start:next]) }()
 		trimmed := strings.TrimSpace(string(raw))
-		marker, _, _ := strings.Cut(strings.ToUpper(trimmed), " ")
-		marker, _, _ = strings.Cut(marker, "\t")
+		marker := blockMarker(trimmed)
 		if block != "" {
 			if marker == "#+END_"+block {
 				block = ""
 			}
 			return true
 		}
-		if name := strings.TrimPrefix(marker, "#+BEGIN_"); name != marker && name != "" {
+		if name, ok := strings.CutPrefix(marker, "#+BEGIN_"); ok && lastBlockEnd[name] > start {
 			block = name
 			return true
 		}
