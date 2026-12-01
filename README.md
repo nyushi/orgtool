@@ -31,9 +31,25 @@ orgtool 0.1.0
 ## Addresses and output
 
 A heading path uses `/` between headings. Escape a literal slash as `\/` and a
-literal backslash as `\\`. Match exact heading titles after trimming surrounding
-whitespace. Quote paths in the shell to preserve escapes. An empty path
-(`''`) selects everything before the first heading, including an empty preamble.
+literal backslash as `\\`. Quote paths in the shell to preserve escapes.
+
+At each level, orgtool first looks for a full heading title that matches the
+path segment among siblings. If there are no exact matches, it compares the
+segment to each sibling title after removing one leading all-uppercase word
+followed by whitespace and a trailing tag run such as `:work:review:` preceded
+by whitespace. Tag names can contain letters, numbers, `_`, `@`, `#`, and
+`%`. The fallback trims surrounding whitespace from the resulting title.
+The path segment is used as typed after unescaping. Output paths retain the
+full heading titles.
+
+```console
+$ printf '* Projects\n** TODO Task one :work:review:\nmark blue\n' | orgtool get - 'Projects/Task one'
+** TODO Task one :work:review:
+mark blue
+```
+
+An empty path (`''`) selects everything before the first heading, including
+an empty preamble.
 
 For `get` and `find`, `--id ID` selects by the value of a heading's `:ID:`
 property in place of a path. Both address forms select every match in document

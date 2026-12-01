@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -23,12 +25,14 @@ type heading struct {
 	start, body, end int
 	startCharacters  int
 	properties       []entry
+	children         []*heading
 }
 
 type document struct {
 	data     []byte
 	preamble heading
 	headings []*heading
+	roots    []*heading
 	keywords []entry
 }
 
@@ -51,31 +55,38 @@ func scanLines(data []byte, start, end int, visit func(start, next int, line []b
 var pathEscaper = strings.NewReplacer(`\`, `\\`, "/", `\/`)
 
 func validatePath(path string) error {
+	_, err := parsePath(path)
+	return err
+}
+
+func parsePath(path string) ([]string, error) {
 	if path == "" {
-		return nil
+		return nil, nil
 	}
-	component := false
+	var segments []string
+	var segment strings.Builder
 	for i := 0; i < len(path); i++ {
 		switch path[i] {
 		case '\\':
 			i++
 			if i == len(path) || (path[i] != '\\' && path[i] != '/') {
-				return fmt.Errorf("invalid escape in path %q", path)
+				return nil, fmt.Errorf("invalid escape in path %q", path)
 			}
-			component = true
+			segment.WriteByte(path[i])
 		case '/':
-			if !component {
-				return fmt.Errorf("empty component in path %q", path)
+			if segment.Len() == 0 {
+				return nil, fmt.Errorf("empty component in path %q", path)
 			}
-			component = false
+			segments = append(segments, segment.String())
+			segment.Reset()
 		default:
-			component = true
+			segment.WriteByte(path[i])
 		}
 	}
-	if !component {
-		return fmt.Errorf("empty component in path %q", path)
+	if segment.Len() == 0 {
+		return nil, fmt.Errorf("empty component in path %q", path)
 	}
-	return nil
+	return append(segments, segment.String()), nil
 }
 
 func readDocument(file string) (*document, error) {
@@ -161,6 +172,12 @@ func parseDocument(data []byte) *document {
 			if len(doc.headings) == 0 {
 				doc.preamble.end = start
 			}
+			if len(stack) == 0 {
+				doc.roots = append(doc.roots, h)
+			} else {
+				parent := stack[len(stack)-1]
+				parent.children = append(parent.children, h)
+			}
 			doc.headings = append(doc.headings, h)
 			stack = append(stack, h)
 			inDrawer, drawer = false, nil
@@ -214,9 +231,24 @@ func (doc *document) selectHeadings(path, id string, nth int) []*heading {
 		return nil
 	}
 	var matches []*heading
-	for _, h := range doc.headings {
-		if (id == "" && h.Path == path) || (id != "" && h.hasProperty("ID", id)) {
-			matches = append(matches, h)
+	if id != "" {
+		for _, h := range doc.headings {
+			if h.hasProperty("ID", id) {
+				matches = append(matches, h)
+			}
+		}
+	} else {
+		segments, err := parsePath(path)
+		if err != nil {
+			return nil
+		}
+		matches = matchSiblings(nil, doc.roots, segments[0])
+		for _, segment := range segments[1:] {
+			var next []*heading
+			for _, parent := range matches {
+				next = matchSiblings(next, parent.children, segment)
+			}
+			matches = next
 		}
 	}
 	if nth == 0 {
@@ -226,4 +258,42 @@ func (doc *document) selectHeadings(path, id string, nth int) []*heading {
 		return nil
 	}
 	return matches[nth-1 : nth]
+}
+
+func matchSiblings(matches, siblings []*heading, segment string) []*heading {
+	before := len(matches)
+	for _, h := range siblings {
+		if h.Name == segment {
+			matches = append(matches, h)
+		}
+	}
+	if len(matches) == before {
+		for _, h := range siblings {
+			if strippedTitle(h.Name) == segment {
+				matches = append(matches, h)
+			}
+		}
+	}
+	return matches
+}
+
+var (
+	leadingState = regexp.MustCompile(`^\p{Lu}+`)
+	trailingTags = regexp.MustCompile(`^:(?:[\p{L}\p{N}_@#%]+:)+$`)
+)
+
+func strippedTitle(title string) string {
+	if state := leadingState.FindString(title); state != "" {
+		next, _ := utf8.DecodeRuneInString(title[len(state):])
+		if unicode.IsSpace(next) {
+			title = title[len(state):]
+		}
+	}
+	if i := strings.LastIndexFunc(title, unicode.IsSpace); i >= 0 {
+		_, width := utf8.DecodeRuneInString(title[i:])
+		if trailingTags.MatchString(title[i+width:]) {
+			title = title[:i]
+		}
+	}
+	return strings.TrimSpace(title)
 }

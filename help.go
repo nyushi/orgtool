@@ -46,6 +46,12 @@ func printHelp(w io.Writer, command string, flags *flag.FlagSet) error {
 		}
 	}
 	help.WriteString("  --help, -h, help   Show help\n")
+	switch command {
+	case "", "get", "find", "set-line", "append", "delete", "apply":
+		help.WriteString("\nEach path segment matches full sibling titles first. If none match,\n" +
+			"orgtool removes a leading all-uppercase word and trailing :tags:\n" +
+			"from heading titles and compares again. Output uses full titles.\n")
+	}
 	_, err := io.WriteString(w, help.String())
 	return err
 }
