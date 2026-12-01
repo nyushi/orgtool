@@ -180,8 +180,8 @@ func execute(args []string, stdin io.Reader, out *output) error {
 	options := commandOptions{}
 	writes := writeOptions{}
 	switch command {
-	case "set-line", "append", "delete", "apply":
-		if command != "apply" {
+	case "set-line", "append", "delete", "apply", "put":
+		if command != "apply" && command != "put" {
 			flags.StringVar(&options.id, "id", "", "Select by ID")
 		}
 		flags.StringVar(&writes.lockDir, "lock-dir", "", "Store lock files in `DIR` (default: orgtool/locks under the user cache directory)")
@@ -192,6 +192,8 @@ func execute(args []string, stdin io.Reader, out *output) error {
 		flags.StringVar(&writes.expectHash, "expect-hash", "", "Require the current SHA-256 hash to match HASH")
 		flags.BoolVar(&writes.dryRun, "dry-run", false, "Preview the edit as a diff")
 		switch command {
+		case "put":
+			flags.BoolVar(&writes.create, "create", false, "Allow creating a missing file with mode 0600")
 		case "set-line":
 			flags.StringVar(&writes.match, "match", "", "Match lines using REGEX")
 			flags.StringVar(&writes.replace, "replace", "", "Replace the matching line with literal TEXT")
@@ -270,7 +272,7 @@ func execute(args []string, stdin io.Reader, out *output) error {
 		if len(files) != 2 {
 			return fmt.Errorf("usage: %s", usage)
 		}
-	case "outline", "keys":
+	case "outline", "keys", "put":
 		if len(files) != 1 {
 			return fmt.Errorf("usage: %s", usage)
 		}
@@ -291,7 +293,7 @@ func execute(args []string, stdin io.Reader, out *output) error {
 		return fmt.Errorf("unknown command %q (see orgtool --help)", command)
 	}
 	switch command {
-	case "set-line", "append", "delete", "apply":
+	case "set-line", "append", "delete", "apply", "put":
 		if files[0] == "-" {
 			return fmt.Errorf("%s requires a writable file path; stdin (-) is unsupported", command)
 		}
@@ -306,6 +308,8 @@ func execute(args []string, stdin io.Reader, out *output) error {
 			return err
 		}
 		return writeEdits(out, files[0], writes, supplied, edits)
+	case "put":
+		return putCommand(out, stdin, files[0], writes, supplied)
 	case "set-line", "append", "delete":
 		return writeCommand(out, stdin, command, files[0], options, writes, supplied)
 	}

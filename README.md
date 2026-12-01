@@ -55,7 +55,8 @@ For `get` and `find`, `--id ID` selects by the value of a heading's `:ID:`
 property in place of a path. Both address forms select every match in document
 order. Use `--nth N` to select a single one-based occurrence within each file.
 For `find`, occurrence selection precedes property filtering and line matching.
-The write commands also accept `--id ID` and require a unique address. An
+The section commands `set-line`, `append`, and `delete` also accept `--id ID`
+and require a unique address. An
 empty path lets `set-line` search preamble lines, `append` insert before the
 first heading, and `delete` remove the preamble.
 
@@ -71,9 +72,10 @@ standard input. In a multi-file `find`, stdin is consumed at the first
 `-` in argument order. Any later `-` sees empty input. Matches from
 stdin use `-` in the file column.
 
-`set-line`, `append`, `delete`, and `apply` reject `-` as the target
+`set-line`, `append`, `delete`, `apply`, and `put` reject `-` as the target
 FILE with exit code 2. Locking and atomic replacement require a file
-path. `append` still reads the text to insert from stdin.
+path. `append` reads the text to insert from stdin, and `put` reads the
+complete replacement from stdin.
 
 ## Commands
 
@@ -155,7 +157,7 @@ $ printf 'mark ink\n* Shapes\nmark oval\n' | orgtool find - --match '^mark' --fi
 Shapes	mark oval
 ```
 
-The four write commands below share these options.
+The write commands below share these options.
 
 ```text
 --lock-dir DIR           Store locks in DIR
@@ -255,6 +257,32 @@ mark square
 label triangle
 ```
 
+### put
+
+`orgtool put FILE [--create]` replaces the entire file with stdin bytes
+verbatim, including line endings and any missing final newline. Empty stdin
+truncates an existing file to zero bytes. Identical bytes succeed silently
+and skip replacement, validation, and history.
+
+A missing file returns exit code 2 unless `--create` is given. Creation
+requires an existing parent directory and gives the file mode `0600` (owner
+read and write). It saves no history snapshot because there is no previous
+version. With `--create`, an absent file fails any `--expect-hash` check.
+Successful writes are silent. Use `--dry-run` for a diff.
+
+```console
+$ printf '* Plan\nFold paper\n' | orgtool put plan.org --create
+$ printf '* Plan\nCut paper\n' | orgtool put plan.org --dry-run
+--- plan.org
++++ plan.org
+@@ -2,1 +2,1 @@
+-Fold paper
++Cut paper
+$ orgtool get plan.org Plan
+* Plan
+Fold paper
+```
+
 ## Exit codes
 
 | Code | Meaning |
@@ -314,9 +342,9 @@ replacement, orgtool reports an I/O error and the new file remains in place.
 Dry runs and edits that leave the final bytes identical skip validation and
 history.
 
-An edit preserves bytes outside its target and keeps the final newline state
-when the result contains bytes. An edit that cannot meet both requirements
-fails with code 2. For example, deleting an unterminated final section after
+Section edits preserve bytes outside their target and keep the final newline
+state when the result contains bytes. A section edit that cannot meet both
+requirements fails with code 2. For example, deleting an unterminated final section after
 another section would expose the previous section's terminating newline.
 Heading recognition skips contents of `#+BEGIN_…` blocks through their
 matching `#+END_…` markers, with block names matched case-insensitively.

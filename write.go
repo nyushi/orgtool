@@ -20,7 +20,7 @@ type writeOptions struct {
 	lockDir                    string
 	lockTimeout                time.Duration
 	keep                       int
-	dryRun                     bool
+	dryRun, create             bool
 }
 
 func (options writeOptions) check(supplied map[string]bool) error {
@@ -79,19 +79,70 @@ func (edit edit) checkReplacement() error {
 	return nil
 }
 
+func putCommand(out *output, stdin io.Reader, file string, options writeOptions, supplied map[string]bool) error {
+	if err := options.check(supplied); err != nil {
+		return err
+	}
+	input, err := io.ReadAll(stdin)
+	if err != nil {
+		return err
+	}
+	return writeContent(out, file, options, supplied, func(_ []byte) ([]byte, error) {
+		return input, nil
+	})
+}
+
 func writeEdits(out *output, file string, options writeOptions, supplied map[string]bool, edits []edit) error {
+	return writeContent(out, file, options, supplied, func(original []byte) ([]byte, error) {
+		next := original
+		for _, edit := range edits {
+			var err error
+			next, err = edit.apply(parseDocument(next))
+			if err != nil {
+				return nil, err
+			}
+		}
+		if len(edits) > 1 && !bytes.Equal(original, next) {
+			if err := checkTrailingNewline(original, next); err != nil {
+				return nil, err
+			}
+		}
+		return next, nil
+	})
+}
+
+func resolveWriteTarget(file string, create bool) (string, error) {
 	// Resolve symlinks so aliases share the same lock and rename updates
 	// the target of the symlink.
 	absolute := file
 	if !filepath.IsAbs(absolute) {
 		cwd, err := os.Getwd()
 		if err != nil {
-			return err
+			return "", err
 		}
 		// Keep any ".." components until symlink resolution.
 		absolute = cwd + string(filepath.Separator) + file
 	}
 	target, err := filepath.EvalSymlinks(absolute)
+	if !create || !errors.Is(err, os.ErrNotExist) {
+		return target, err
+	}
+
+	// Resolve the parent before naming a missing target so concurrent
+	// creation through different aliases uses the same lock.
+	parent, name := filepath.Split(absolute)
+	if name == "" || name == "." || name == ".." {
+		return "", err
+	}
+	parent, err = filepath.EvalSymlinks(parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, name), nil
+}
+
+func writeContent(out *output, file string, options writeOptions, supplied map[string]bool, candidate func([]byte) ([]byte, error)) error {
+	target, err := resolveWriteTarget(file, options.create)
 	if err != nil {
 		return err
 	}
@@ -102,38 +153,39 @@ func writeEdits(out *output, file string, options writeOptions, supplied map[str
 		}
 		defer lock.Close()
 	}
-	info, err := os.Stat(target)
-	if err != nil {
-		return err
+
+	stat := os.Stat
+	if options.create {
+		// In particular, refuse to replace a dangling symlink at a path
+		// that could not be resolved before taking the lock.
+		stat = os.Lstat
 	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", file)
-	}
-	doc, err := readDocument(target)
-	if err != nil {
-		return err
-	}
-	if supplied["expect-hash"] && options.expectHash != fmt.Sprintf("%x", sha256.Sum256(doc.data)) {
-		return &problem{"hash_mismatch", "file hash differs from --expect-hash", "Read the file again with get --json."}
-	}
-	original := doc.data
-	next := original
-	for index, edit := range edits {
-		if index != 0 {
-			doc = parseDocument(next)
+	info, err := stat(target)
+	missing := options.create && errors.Is(err, os.ErrNotExist)
+	mode := os.FileMode(0600)
+	var original []byte
+	if !missing {
+		if err != nil {
+			return err
 		}
-		next, err = edit.apply(doc)
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", file)
+		}
+		mode = info.Mode()
+		original, err = os.ReadFile(target)
 		if err != nil {
 			return err
 		}
 	}
-	if bytes.Equal(original, next) {
-		return nil
+	if supplied["expect-hash"] && (missing || options.expectHash != fmt.Sprintf("%x", sha256.Sum256(original))) {
+		return &problem{"hash_mismatch", "file hash differs from --expect-hash", "Read the file again with get --json."}
 	}
-	if len(edits) > 1 {
-		if err := checkTrailingNewline(original, next); err != nil {
-			return err
-		}
+	next, err := candidate(original)
+	if err != nil {
+		return err
+	}
+	if !missing && bytes.Equal(original, next) {
+		return nil
 	}
 	if options.dryRun {
 		return writeDiff(out, file, original, next)
@@ -141,10 +193,10 @@ func writeEdits(out *output, file string, options writeOptions, supplied map[str
 	if err := validateContent(options.validate, next); err != nil {
 		return err
 	}
-	if options.historyDir != "" {
-		return replaceWithHistory(target, original, next, info.Mode(), options)
+	if !missing && options.historyDir != "" {
+		return replaceWithHistory(target, original, next, mode, options)
 	}
-	return replaceFile(target, next, info.Mode())
+	return replaceFile(target, next, mode)
 }
 
 func (edit edit) apply(doc *document) ([]byte, error) {
