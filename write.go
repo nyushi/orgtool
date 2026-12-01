@@ -15,12 +15,12 @@ import (
 )
 
 type writeOptions struct {
-	expectHash, match, replace string
-	historyDir, validate       string
-	lockDir                    string
-	lockTimeout                time.Duration
-	keep                       int
-	dryRun, create             bool
+	expectHash, match, replace, after string
+	historyDir, validate              string
+	lockDir                           string
+	lockTimeout                       time.Duration
+	keep                              int
+	dryRun, create                    bool
 }
 
 func (options writeOptions) check(supplied map[string]bool) error {
@@ -41,7 +41,7 @@ func (options writeOptions) check(supplied map[string]bool) error {
 
 type edit struct {
 	command, path, id, replacement string
-	pattern                        *regexp.Regexp
+	pattern, after                 *regexp.Regexp
 	input                          []byte
 }
 
@@ -63,13 +63,27 @@ func writeCommand(out *output, stdin io.Reader, command, file string, address co
 			return err
 		}
 	}
-	if command == "append" {
+	if command == "insert" {
+		if !supplied["after"] {
+			return fmt.Errorf("insert requires --after REGEX")
+		}
+		if err := operation.compileAfter(options.after); err != nil {
+			return err
+		}
+	}
+	if command == "append" || command == "insert" {
 		operation.input, err = io.ReadAll(stdin)
 		if err != nil {
 			return err
 		}
 	}
 	return writeEdits(out, file, options, supplied, []edit{operation})
+}
+
+func (edit *edit) compileAfter(pattern string) error {
+	var err error
+	edit.after, err = regexp.Compile(pattern)
+	return err
 }
 
 func (edit edit) checkReplacement() error {
@@ -215,6 +229,8 @@ func (edit edit) apply(doc *document) ([]byte, error) {
 		change, err = setLine(doc.data, h, edit.pattern, edit.replacement)
 	case "append":
 		change = appendSection(doc.data, h, edit.input, edit.pattern)
+	case "insert":
+		change, err = insertAfter(doc.data, h, edit.input, edit.after, edit.pattern)
 	case "delete":
 		change = splice{start: h.start, end: h.end}
 	}
@@ -272,34 +288,91 @@ func appendSection(data []byte, h *heading, input []byte, key *regexp.Regexp) sp
 	if len(input) == 0 {
 		return change
 	}
-	if key != nil {
-		exists := false
-		scanLines(data, h.body, h.end, func(_, _ int, line []byte) bool {
-			exists = key.Match(line)
-			return !exists
-		})
-		if exists {
-			return change
+	if containsMatchingLine(data, h.body, h.end, key) {
+		return change
+	}
+	return insertText(data, h.end, input, insertionEOL(data, h.end))
+}
+
+func insertAfter(data []byte, h *heading, input []byte, after, key *regexp.Regexp) (splice, error) {
+	if containsMatchingLine(data, h.start, h.end, key) {
+		return splice{}, nil
+	}
+
+	position, matches := 0, 0
+	scanLines(data, h.start, h.end, func(_, next int, line []byte) bool {
+		if after.Match(line) {
+			position = next
+			matches++
+		}
+		return matches < 2
+	})
+	switch matches {
+	case 0:
+		return splice{}, noMatch("no lines match --after", "Check the section and regular expression.")
+	case 2:
+		return splice{}, fmt.Errorf("--after matched more than one line")
+	}
+
+	eol := insertionEOL(data, position)
+	if len(eol) == 2 {
+		input = bytes.ReplaceAll(bytes.ReplaceAll(input, eol, []byte("\n")), []byte("\n"), eol)
+	}
+
+	// insertText consumes one terminal line ending at unterminated EOF.
+	// Consume extra terminal blank lines there to keep the last line unterminated.
+	if position == len(data) && !hasFinalNewline(data) {
+		for hasFinalNewline(trimFinalLineEnding(input)) {
+			input = trimFinalLineEnding(input)
 		}
 	}
+	return insertText(data, position, input, eol), nil
+}
+
+func containsMatchingLine(data []byte, start, end int, key *regexp.Regexp) bool {
+	if key == nil {
+		return false
+	}
+	exists := false
+	scanLines(data, start, end, func(_, _ int, line []byte) bool {
+		exists = key.Match(line)
+		return !exists
+	})
+	return exists
+}
+
+func insertionEOL(data []byte, position int) []byte {
 	eol := []byte("\n")
-	i := bytes.LastIndexByte(data[:h.end], '\n')
+	i := bytes.LastIndexByte(data[:position], '\n')
 	if i < 0 {
-		if offset := bytes.IndexByte(data[h.end:], '\n'); offset >= 0 {
-			i = h.end + offset
+		if offset := bytes.IndexByte(data[position:], '\n'); offset >= 0 {
+			i = position + offset
 		}
 	}
 	if i > 0 && data[i-1] == '\r' {
 		eol = []byte("\r\n")
 	}
-	if h.end == len(data) && !hasFinalNewline(data) {
-		if hasFinalNewline(input) {
-			input = bytes.TrimSuffix(input[:len(input)-1], []byte("\r"))
-		}
+	return eol
+}
+
+func trimFinalLineEnding(input []byte) []byte {
+	if hasFinalNewline(input) {
+		return bytes.TrimSuffix(input[:len(input)-1], []byte("\r"))
+	}
+	return input
+}
+
+func insertText(data []byte, position int, input, eol []byte) splice {
+	change := splice{start: position, end: position}
+	if len(input) == 0 {
+		return change
+	}
+	if position == len(data) && !hasFinalNewline(data) {
+		input = trimFinalLineEnding(input)
 		if len(input) == 0 {
 			return change
 		}
-		if h.end > 0 {
+		if position > 0 {
 			change.replacement = append(change.replacement, eol...)
 		}
 		change.replacement = append(change.replacement, input...)

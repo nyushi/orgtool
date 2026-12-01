@@ -55,10 +55,10 @@ For `get` and `find`, `--id ID` selects by the value of a heading's `:ID:`
 property in place of a path. Both address forms select every match in document
 order. Use `--nth N` to select a single one-based occurrence within each file.
 For `find`, occurrence selection precedes property filtering and line matching.
-The section commands `set-line`, `append`, and `delete` also accept `--id ID`
-and require a unique address. An
-empty path lets `set-line` search preamble lines, `append` insert before the
-first heading, and `delete` remove the preamble.
+The section commands `set-line`, `append`, `insert`, and `delete` also
+accept `--id ID` and require a unique address. An empty path lets `set-line`
+and `insert` search preamble lines, `append` insert before the first heading,
+and `delete` remove the preamble.
 
 Use `--format text|json|tsv`. Text is the default. Text and TSV rows use tabs
 between columns and have no header. TSV escapes backslashes, tabs, line feeds
@@ -72,10 +72,10 @@ standard input. In a multi-file `find`, stdin is consumed at the first
 `-` in argument order. Any later `-` sees empty input. Matches from
 stdin use `-` in the file column.
 
-`set-line`, `append`, `delete`, `apply`, and `put` reject `-` as the target
-FILE with exit code 2. Locking and atomic replacement require a file
-path. `append` reads the text to insert from stdin, and `put` reads the
-complete replacement from stdin.
+`set-line`, `append`, `insert`, `delete`, `apply`, and `put` reject `-` as
+the target FILE with exit code 2. Locking and atomic replacement require a
+file path. `append` and `insert` read the text to add from stdin, and `put`
+reads the complete replacement from stdin.
 
 ## Commands
 
@@ -208,6 +208,30 @@ mark square
 label triangle
 ```
 
+### insert
+
+`orgtool insert FILE (PATH | --id ID) --after REGEX [--unique-key REGEX]`
+inserts stdin immediately after the one line matching `--after`. The search
+includes the opening heading and all descendants. Zero matches return code
+1, and multiple matches return code 2. If `--unique-key` matches anywhere in
+the same range, the command succeeds without checking for an anchor match
+or running validation or saving history.
+
+In a CRLF file, inserted line endings use CRLF. The file retains its final
+newline state. At an unterminated EOF, trailing line endings in stdin are
+removed before insertion. Empty stdin leaves the file unchanged after a
+successful match.
+
+```console
+$ printf '* Models\n- 状態: drafted\nFold paper\n' > models.org
+$ printf '%s\n' '- Note: fold twice' | orgtool insert models.org Models --after '^- 状態:' --unique-key '^- Note: fold twice$'
+$ orgtool get models.org Models
+* Models
+- 状態: drafted
+- Note: fold twice
+Fold paper
+```
+
 ### delete
 
 `orgtool delete FILE (PATH | --id ID)` removes the selected heading and its
@@ -237,6 +261,7 @@ fields are strings and depend on the operation.
 | --- | --- | --- |
 | `set-line` | `match`, `replace` | |
 | `append` | `text` (the equivalent of stdin) | `unique-key` |
+| `insert` | `after` (anchor regex), `text` (the equivalent of stdin) | `unique-key` |
 | `delete` | None | |
 
 The example continues with the file from the previous commands. The
@@ -244,7 +269,7 @@ validator checks the final proposed content, and the history file contains
 the bytes from immediately before the batch.
 
 ```console
-$ printf '%s\n' '[{"op":"set-line","path":"Shapes","match":"^mark square$","replace":"mark hexagon"},{"op":"append","path":"Shapes","text":"label star","unique-key":"^label star$"}]' > ops.json
+$ printf '%s\n' '[{"op":"set-line","path":"Shapes","match":"^mark square$","replace":"mark hexagon"},{"op":"insert","path":"Shapes","after":"^label triangle$","text":"label star","unique-key":"^label star$"}]' > ops.json
 $ orgtool apply demo.org ops.json --validate 'grep -q "^label star$"' --history-dir history --keep 2
 $ orgtool get demo.org Shapes
 * Shapes

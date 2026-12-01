@@ -17,6 +17,7 @@ var commandUsages = map[string]string{
 	"find":     "find FILE... [--section PATH | --id ID] --match REGEX",
 	"set-line": "set-line FILE (PATH | --id ID) --match REGEX --replace TEXT",
 	"append":   "append FILE (PATH | --id ID)",
+	"insert":   "insert FILE (PATH | --id ID) --after REGEX [--unique-key REGEX]",
 	"delete":   "delete FILE (PATH | --id ID)",
 	"put":      "put FILE [--create]",
 	"apply":    "apply FILE OPS.json",
@@ -47,10 +48,13 @@ func printHelp(w io.Writer, command string, flags *flag.FlagSet) error {
 		}
 	}
 	help.WriteString("  --help, -h, help   Show help\n")
+	if command == "insert" {
+		help.WriteString("\nSearch the full section, including descendants. No anchor match exits 1.\nMultiple anchor matches exit 2. A matching unique key skips the edit.\n")
+	}
 	switch command {
 	case "put":
 		help.WriteString("\nReplace the entire file with stdin bytes, including empty input.\n")
-	case "", "get", "find", "set-line", "append", "delete", "apply":
+	case "", "get", "find", "set-line", "append", "insert", "delete", "apply":
 		help.WriteString("\nEach path segment matches full sibling titles first. If none match,\n" +
 			"orgtool removes a leading all-uppercase word and trailing :tags:\n" +
 			"from heading titles and compares again. Output uses full titles.\n")

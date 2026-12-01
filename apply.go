@@ -9,13 +9,14 @@ import (
 )
 
 type operation struct {
-	Op        string  `json:"op"`
-	Path      *string `json:"path"`
-	ID        *string `json:"id"`
-	Match     *string `json:"match"`
-	Replace   *string `json:"replace"`
-	Text      *string `json:"text"`
-	UniqueKey *string `json:"unique-key"`
+	Op        string          `json:"op"`
+	Path      *string         `json:"path"`
+	ID        *string         `json:"id"`
+	After     json.RawMessage `json:"after"`
+	Match     *string         `json:"match"`
+	Replace   *string         `json:"replace"`
+	Text      *string         `json:"text"`
+	UniqueKey *string         `json:"unique-key"`
 }
 
 func readOperations(file string) ([]edit, error) {
@@ -40,6 +41,9 @@ func readOperations(file string) ([]edit, error) {
 
 	edits := make([]edit, 0, len(operations))
 	for index, op := range operations {
+		if op.After != nil && op.Op != "insert" {
+			return nil, fmt.Errorf("json: unknown field %q", "after")
+		}
 		edit, err := op.toEdit()
 		if err != nil {
 			return nil, fmt.Errorf("operation %d: %w", index+1, err)
@@ -77,6 +81,22 @@ func (op operation) toEdit() (edit, error) {
 	case "append":
 		if op.Text == nil || op.Match != nil || op.Replace != nil {
 			return edit{}, fmt.Errorf("append requires text and accepts neither match nor replace")
+		}
+		result.input = []byte(*op.Text)
+		pattern = op.UniqueKey
+	case "insert":
+		if op.After == nil || op.Text == nil || op.Match != nil || op.Replace != nil {
+			return edit{}, fmt.Errorf("insert requires after and text and accepts neither match nor replace")
+		}
+		var after *string
+		if err := json.Unmarshal(op.After, &after); err != nil {
+			return edit{}, err
+		}
+		if after == nil {
+			return edit{}, fmt.Errorf("insert requires a string for after")
+		}
+		if err := result.compileAfter(*after); err != nil {
+			return edit{}, err
 		}
 		result.input = []byte(*op.Text)
 		pattern = op.UniqueKey
