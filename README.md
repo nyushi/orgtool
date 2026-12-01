@@ -55,10 +55,10 @@ For `get` and `find`, `--id ID` selects by the value of a heading's `:ID:`
 property in place of a path. Both address forms select every match in document
 order. Use `--nth N` to select a single one-based occurrence within each file.
 For `find`, occurrence selection precedes property filtering and line matching.
-The section commands `set-line`, `append`, `insert`, and `delete` also
+The section commands `set-line`, `append`, `insert`, `set-body`, and `delete` also
 accept `--id ID` and require a unique address. An empty path lets `set-line`
 and `insert` search preamble lines, `append` insert before the first heading,
-and `delete` remove the preamble.
+`set-body` replace the preamble, and `delete` remove it.
 
 Use `--format text|json|tsv`. Text is the default. Text and TSV rows use tabs
 between columns and have no header. TSV escapes backslashes, tabs, line feeds
@@ -72,10 +72,10 @@ standard input. In a multi-file `find`, stdin is consumed at the first
 `-` in argument order. Any later `-` sees empty input. Matches from
 stdin use `-` in the file column.
 
-`set-line`, `append`, `insert`, `delete`, `apply`, and `put` reject `-` as
+`set-line`, `append`, `insert`, `set-body`, `delete`, `apply`, and `put` reject `-` as
 the target FILE with exit code 2. Locking and atomic replacement require a
-file path. `append` and `insert` read the text to add from stdin, and `put`
-reads the complete replacement from stdin.
+file path. `append` and `insert` read the text to add from stdin. `set-body`
+reads the replacement body from stdin, and `put` reads the complete file.
 
 ## Commands
 
@@ -232,6 +232,28 @@ $ orgtool get models.org Models
 Fold paper
 ```
 
+### set-body
+
+`orgtool set-body FILE (PATH | --id ID)` replaces the exact range returned
+by `get --body-only` with stdin, including any property drawers and child
+headings in that range. The opening heading stays in place. Empty stdin
+clears the body. The address must match exactly one section.
+
+Supplied line endings are kept. When a separator or final newline is
+needed, orgtool uses the file's line-ending style. At an unterminated EOF,
+trailing line endings are removed from the replacement. If clearing the
+final body would expose the heading's newline in an unterminated file,
+the edit fails with code 2 to preserve both the heading and the original
+EOF state. Identical results skip validation and history.
+
+```console
+$ printf '* TODO Shapes :fold:\nold\n** Triangle\ncrease\n* Scraps\npaper\n' > body.org
+$ printf 'mark square' | orgtool set-body body.org Shapes
+$ orgtool get body.org Shapes
+* TODO Shapes :fold:
+mark square
+```
+
 ### delete
 
 `orgtool delete FILE (PATH | --id ID)` removes the selected heading and its
@@ -262,6 +284,7 @@ fields are strings and depend on the operation.
 | `set-line` | `match`, `replace` | |
 | `append` | `text` (the equivalent of stdin) | `unique-key` |
 | `insert` | `after` (anchor regex), `text` (the equivalent of stdin) | `unique-key` |
+| `set-body` | `text` (the equivalent of stdin, including an empty string) | |
 | `delete` | None | |
 
 The example continues with the file from the previous commands. The

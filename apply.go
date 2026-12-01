@@ -100,6 +100,11 @@ func (op operation) toEdit() (edit, error) {
 		}
 		result.input = []byte(*op.Text)
 		pattern = op.UniqueKey
+	case "set-body":
+		if op.Text == nil || op.Match != nil || op.Replace != nil || op.UniqueKey != nil {
+			return edit{}, fmt.Errorf("set-body requires text and accepts only op, text, and the address")
+		}
+		result.input = []byte(*op.Text)
 	case "delete":
 		if op.Match != nil || op.Replace != nil || op.Text != nil || op.UniqueKey != nil {
 			return edit{}, fmt.Errorf("delete accepts only op and the address")

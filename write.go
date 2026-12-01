@@ -71,7 +71,7 @@ func writeCommand(out *output, stdin io.Reader, command, file string, address co
 			return err
 		}
 	}
-	if command == "append" || command == "insert" {
+	if command == "append" || command == "insert" || command == "set-body" {
 		operation.input, err = io.ReadAll(stdin)
 		if err != nil {
 			return err
@@ -231,6 +231,8 @@ func (edit edit) apply(doc *document) ([]byte, error) {
 		change = appendSection(doc.data, h, edit.input, edit.pattern)
 	case "insert":
 		change, err = insertAfter(doc.data, h, edit.input, edit.after, edit.pattern)
+	case "set-body":
+		change = replaceBody(doc.data, h, edit.input)
 	case "delete":
 		change = splice{start: h.start, end: h.end}
 	}
@@ -281,6 +283,28 @@ func checkTrailingNewline(original, next []byte) error {
 
 func hasFinalNewline(data []byte) bool {
 	return len(data) != 0 && data[len(data)-1] == '\n'
+}
+
+func replaceBody(data []byte, h *heading, input []byte) splice {
+	change := splice{start: h.body, end: h.end}
+	if len(input) == 0 {
+		return change
+	}
+
+	eol := insertionEOL(data, h.body)
+	if h.end == len(data) && !hasFinalNewline(data) {
+		for hasFinalNewline(input) {
+			input = trimFinalLineEnding(input)
+		}
+		if len(input) > 0 && h.body == len(data) && h.body > h.start {
+			// An unterminated heading needs a separator before its new body.
+			input = append(append([]byte(nil), eol...), input...)
+		}
+	} else if !hasFinalNewline(input) {
+		input = append(append([]byte(nil), input...), eol...)
+	}
+	change.replacement = input
+	return change
 }
 
 func appendSection(data []byte, h *heading, input []byte, key *regexp.Regexp) splice {

@@ -180,7 +180,7 @@ func execute(args []string, stdin io.Reader, out *output) error {
 	options := commandOptions{}
 	writes := writeOptions{}
 	switch command {
-	case "set-line", "append", "insert", "delete", "apply", "put":
+	case "set-line", "append", "insert", "set-body", "delete", "apply", "put":
 		if command != "apply" && command != "put" {
 			flags.StringVar(&options.id, "id", "", "Select by ID")
 		}
@@ -279,7 +279,7 @@ func execute(args []string, stdin io.Reader, out *output) error {
 		if len(files) != 1 {
 			return fmt.Errorf("usage: %s", usage)
 		}
-	case "get", "set-line", "append", "insert", "delete":
+	case "get", "set-line", "append", "insert", "set-body", "delete":
 		if (supplied["id"] && len(files) != 1) || (!supplied["id"] && len(files) != 2) {
 			return fmt.Errorf("usage: %s", usage)
 		}
@@ -296,7 +296,7 @@ func execute(args []string, stdin io.Reader, out *output) error {
 		return fmt.Errorf("unknown command %q (see orgtool --help)", command)
 	}
 	switch command {
-	case "set-line", "append", "insert", "delete", "apply", "put":
+	case "set-line", "append", "insert", "set-body", "delete", "apply", "put":
 		if files[0] == "-" {
 			return fmt.Errorf("%s requires a writable file path; stdin (-) is unsupported", command)
 		}
@@ -313,7 +313,7 @@ func execute(args []string, stdin io.Reader, out *output) error {
 		return writeEdits(out, files[0], writes, supplied, edits)
 	case "put":
 		return putCommand(out, stdin, files[0], writes, supplied)
-	case "set-line", "append", "insert", "delete":
+	case "set-line", "append", "insert", "set-body", "delete":
 		return writeCommand(out, stdin, command, files[0], options, writes, supplied)
 	}
 	doc, err := readInputDocument(files[0], stdin)
